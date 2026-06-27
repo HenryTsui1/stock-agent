@@ -1,0 +1,5 @@
+agno
+requests
+yfinance
+google-genai
+reportlab
