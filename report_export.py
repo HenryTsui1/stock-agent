@@ -55,9 +55,7 @@ def _category_for_heading(heading: str) -> str | None:
     return None
 
 
-def _is_source_title_heading(
-    level: int, heading: str, ticker: str | None, first_heading: bool
-) -> bool:
+def _is_source_title_heading(heading: str, ticker: str | None) -> bool:
     normalized = _normalized_heading(heading)
     if normalized == _normalized_heading(ticker or ""):
         return True
@@ -72,10 +70,7 @@ def _is_source_title_heading(
         return True
     if "stock analysis report" in normalized or "analysis report" in normalized:
         return True
-    category = _category_for_heading(heading)
-    if first_heading and "report" in normalized and category in (None, "Analysis"):
-        return True
-    return level == 1 and first_heading and category is None
+    return False
 
 
 def normalize_report_categories(text: str, ticker: str | None = None) -> str:
@@ -93,8 +88,6 @@ def normalize_report_categories(text: str, ticker: str | None = None) -> str:
     current_heading = None
     current_lines = []
     heading_stack = []
-    first_heading = True
-
     def flush_section():
         nonlocal current_lines
         content = list(current_lines)
@@ -122,9 +115,7 @@ def normalize_report_categories(text: str, ticker: str | None = None) -> str:
             flush_section()
             level = len(heading_match.group(1))
             heading = heading_match.group(2).strip()
-            is_title = _is_source_title_heading(
-                level, heading, ticker, first_heading
-            )
+            is_title = _is_source_title_heading(heading, ticker)
             while heading_stack and heading_stack[-1][0] >= level:
                 heading_stack.pop()
             if is_title:
@@ -139,7 +130,6 @@ def normalize_report_categories(text: str, ticker: str | None = None) -> str:
                     current_category = category
                 heading_stack.append((level, current_category))
                 current_heading = heading
-            first_heading = False
             continue
         current_lines.append(line)
 
@@ -341,6 +331,28 @@ def render_report_document(document: tuple[ReportBlock, ...]):
     return flowables
 
 
+def _reserve_pdf_filename(directory: str, filename_stem: str) -> str:
+    suffix = 0
+    while True:
+        numbered_suffix = f"_{suffix}" if suffix else ""
+        filename = os.path.join(
+            directory, f"{filename_stem}{numbered_suffix}.pdf"
+        )
+        try:
+            descriptor = os.open(
+                filename, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666
+            )
+        except FileExistsError:
+            suffix += 1
+            continue
+        try:
+            os.close(descriptor)
+        except Exception:
+            os.remove(filename)
+            raise
+        return filename
+
+
 def export_to_pdf(text: str, ticker: str) -> str | None:
     """Render a categorized report into a timestamped PDF, without raising."""
     try:
@@ -351,13 +363,15 @@ def export_to_pdf(text: str, ticker: str) -> str | None:
         print("WARNING: reportlab not installed. Skipping PDF export.")
         return None
 
+    pdf_filename = None
     try:
         now = datetime.now()
         month_folder = now.strftime("%B-%Y")
-        os.makedirs(os.path.join("reports", ticker, month_folder), exist_ok=True)
+        report_directory = os.path.join("reports", ticker, month_folder)
+        os.makedirs(report_directory, exist_ok=True)
         timestamp = now.strftime("%Y%m%d_%H-%M-%S")
-        pdf_filename = os.path.join(
-            "reports", ticker, month_folder, f"{ticker}_analysis_{timestamp}.pdf"
+        pdf_filename = _reserve_pdf_filename(
+            report_directory, f"{ticker}_analysis_{timestamp}"
         )
         doc = SimpleDocTemplate(
             pdf_filename,
@@ -375,5 +389,10 @@ def export_to_pdf(text: str, ticker: str) -> str | None:
         doc.build(render_report_document(document))
         return pdf_filename
     except Exception as exc:
+        if pdf_filename and os.path.exists(pdf_filename):
+            try:
+                os.remove(pdf_filename)
+            except OSError:
+                pass
         print(f"WARNING: Could not export to PDF: {exc}")
         return None
