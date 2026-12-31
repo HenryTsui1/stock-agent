@@ -49,7 +49,7 @@ def build_agent() -> Agent:
             "  - Market sentiment and analyst recommendations",
             "Then produce a comprehensive markdown report with sections: Overview, Valuation, Financials, Earnings, Insider Activity, Market Sentiment, and Conclusion.",
             "Be factual and data-driven. Highlight both strengths and risks. Do not make strong investment recommendations without clear evidence.",
-            "Export the final report as PDF when done."
+            "Return the final report as Markdown; the application handles PDF export."
         ],
         markdown=True,
     )

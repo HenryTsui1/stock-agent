@@ -95,7 +95,18 @@ def main() -> None:
         "and then return a clean markdown summary report."
     )
     try:
-        agent.print_response(prompt)
+        response = agent.run(prompt)
+        report_text = getattr(response, "content", response)
+        if isinstance(report_text, list):
+            report_text = "\n".join(str(part) for part in report_text)
+        if not isinstance(report_text, str) or not report_text.strip():
+            print("No text returned from the agent; full response:\n", response)
+            return
+
+        print(report_text)
+        pdf_file = export_to_pdf(report_text, ticker)
+        if pdf_file:
+            print(f"\n✓ Report exported to: {pdf_file}")
     except Exception as exc:
         print("ERROR in LLM agent run:", exc)
         print("Falling back to local analysis.")
