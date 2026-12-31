@@ -165,6 +165,39 @@ Evidence with **bold emphasis** and `source_metric`.
         self.assertIn("• First bullet", combined)
         self.assertIn("2. Numbered item", combined)
 
+    def test_shared_document_model_keeps_hierarchy_and_readable_blocks(self):
+        source = """## Overview
+Movement evidence continues across this source line
+and remains in one paragraph.
+### Price Interpretation
+Evidence with **bold emphasis** and `price_metric`.
+- First bullet
+1) Numbered item
+## News and Sentiment
+News evidence.
+"""
+        document = report_export.build_report_document(
+            source, "ACME", generated_at="Generated 2025-01-02 03:04"
+        )
+        content = [(block.kind, block.text) for block in document]
+        category_names = [text for kind, text in content if kind == "category"]
+
+        self.assertEqual(category_names, ["Stock movement", "News"])
+        self.assertIn(
+            (
+                "body",
+                "Movement evidence continues across this source line and remains in one paragraph.",
+            ),
+            content,
+        )
+        self.assertIn(("subheading", "Price Interpretation"), content)
+        self.assertIn(
+            ("body", "Evidence with **bold emphasis** and `price_metric`."),
+            content,
+        )
+        self.assertIn(("bullet", "First bullet"), content)
+        self.assertIn(("numbered", "1. Numbered item"), content)
+
     def test_timestamped_monthly_export_path_is_preserved(self):
         result, _ = self.render_report("## Analysis\nReport evidence.")
         self.assertEqual(

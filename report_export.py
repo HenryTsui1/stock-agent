@@ -5,6 +5,7 @@ files under ``reports/<ticker>/<YYYY-MM>/``.
 """
 import os
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from xml.sax.saxutils import escape as xml_escape
 
@@ -158,36 +159,206 @@ def normalize_report_categories(text: str, ticker: str | None = None) -> str:
     return "\n".join(normalized_lines).rstrip()
 
 
-def export_to_pdf(text: str, ticker: str) -> str:
-    """Render report text into a PDF and return the generated file path.
+@dataclass(frozen=True)
+class ReportBlock:
+    """A user-visible block in the shared PDF rendering contract."""
 
-    Args:
-        text: Markdown-like report body (headings + bullet text).
-        ticker: Stock symbol used in the output directory and filename.
+    kind: str
+    text: str = ""
 
-    Returns:
-        str | None: Absolute/relative PDF path when successful; otherwise None.
-    """
+
+def build_report_document(
+    text: str, ticker: str, generated_at: str | None = None
+) -> tuple[ReportBlock, ...]:
+    """Convert markdown-like report text to ordered, presentation-ready blocks."""
+    generated_at = generated_at or datetime.now().strftime("Generated %Y-%m-%d %H:%M")
+    blocks = [
+        ReportBlock("title", f"{ticker.upper()} Stock Analysis Report"),
+        ReportBlock("metadata", generated_at),
+        ReportBlock("separator"),
+    ]
+    paragraph_lines = []
+    category_seen = False
+
+    def flush_paragraph():
+        if paragraph_lines:
+            blocks.append(ReportBlock("body", " ".join(paragraph_lines)))
+            paragraph_lines.clear()
+
+    for raw_line in normalize_report_categories(text, ticker).splitlines():
+        line = raw_line.strip()
+        if not line:
+            flush_paragraph()
+            continue
+
+        heading_match = _HEADING_PATTERN.match(line)
+        if heading_match:
+            flush_paragraph()
+            level = len(heading_match.group(1))
+            heading = heading_match.group(2).strip()
+            if level == 2:
+                if category_seen:
+                    blocks.append(ReportBlock("separator"))
+                blocks.append(ReportBlock("category", heading))
+                category_seen = True
+            elif level == 3:
+                blocks.append(ReportBlock("subheading", heading))
+            continue
+
+        bullet_match = re.match(r"^\s*[-*•]\s+(.*)$", raw_line)
+        if bullet_match:
+            flush_paragraph()
+            if bullet_match.group(1).strip():
+                blocks.append(ReportBlock("bullet", bullet_match.group(1).strip()))
+            continue
+
+        numbered_match = re.match(r"^\s*(\d+)[.)]\s+(.*)$", raw_line)
+        if numbered_match:
+            flush_paragraph()
+            blocks.append(
+                ReportBlock(
+                    "numbered",
+                    f"{numbered_match.group(1)}. {numbered_match.group(2).strip()}",
+                )
+            )
+            continue
+
+        paragraph_lines.append(line)
+
+    flush_paragraph()
+    return tuple(blocks)
+
+
+def render_report_document(document: tuple[ReportBlock, ...]):
+    """Render shared report blocks as ReportLab flowables."""
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import inch
+    from reportlab.platypus import Paragraph, HRFlowable
+
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        name="ReportTitle",
+        parent=styles["Heading1"],
+        fontSize=20,
+        leading=24,
+        textColor=colors.HexColor("#1f4e79"),
+        spaceBefore=0,
+        spaceAfter=8,
+        alignment=TA_CENTER,
+        keepWithNext=True,
+    )
+    metadata_style = ParagraphStyle(
+        name="ReportMetadata",
+        parent=styles["BodyText"],
+        fontSize=9,
+        leading=11,
+        textColor=colors.HexColor("#5f6b7a"),
+        alignment=TA_CENTER,
+        spaceAfter=8,
+    )
+    category_style = ParagraphStyle(
+        name="ReportCategory",
+        parent=styles["Heading2"],
+        fontSize=14,
+        leading=18,
+        textColor=colors.HexColor("#1f4e79"),
+        spaceBefore=10,
+        spaceAfter=6,
+        alignment=TA_LEFT,
+        keepWithNext=True,
+    )
+    subheading_style = ParagraphStyle(
+        name="ReportSubheading",
+        parent=styles["Heading3"],
+        fontSize=11,
+        leading=14,
+        textColor=colors.HexColor("#2e5f8a"),
+        spaceBefore=8,
+        spaceAfter=4,
+        alignment=TA_LEFT,
+        keepWithNext=True,
+    )
+    body_style = ParagraphStyle(
+        name="ReportBody",
+        parent=styles["BodyText"],
+        fontSize=10,
+        leading=14,
+        textColor=colors.HexColor("#1e2a36"),
+        alignment=TA_LEFT,
+        spaceAfter=6,
+        splitLongWords=1,
+    )
+    bullet_style = ParagraphStyle(
+        name="ReportBullet",
+        parent=body_style,
+        leftIndent=16,
+        firstLineIndent=-9,
+        spaceAfter=3,
+    )
+    numbered_style = ParagraphStyle(
+        name="ReportNumbered",
+        parent=body_style,
+        leftIndent=20,
+        firstLineIndent=-20,
+        spaceAfter=3,
+    )
+
+    def format_inline(value: str) -> str:
+        safe = xml_escape(value)
+        safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe)
+        return re.sub(r"`([^`]+)`", r"<font name='Courier'>\1</font>", safe)
+
+    flowables = []
+    for block in document:
+        if block.kind == "title":
+            flowables.append(Paragraph(format_inline(block.text), title_style))
+        elif block.kind == "metadata":
+            flowables.append(Paragraph(format_inline(block.text), metadata_style))
+        elif block.kind == "separator":
+            flowables.append(
+                HRFlowable(
+                    width="100%",
+                    thickness=0.6,
+                    color=colors.HexColor("#d0d7de"),
+                    spaceBefore=3,
+                    spaceAfter=6,
+                )
+            )
+        elif block.kind == "category":
+            flowables.append(Paragraph(format_inline(block.text), category_style))
+        elif block.kind == "subheading":
+            flowables.append(Paragraph(format_inline(block.text), subheading_style))
+        elif block.kind == "bullet":
+            flowables.append(
+                Paragraph(format_inline(f"• {block.text}"), bullet_style)
+            )
+        elif block.kind == "numbered":
+            flowables.append(Paragraph(format_inline(block.text), numbered_style))
+        elif block.kind == "body":
+            flowables.append(Paragraph(format_inline(block.text), body_style))
+    return flowables
+
+
+def export_to_pdf(text: str, ticker: str) -> str | None:
+    """Render a categorized report into a timestamped PDF, without raising."""
     try:
         from reportlab.lib.pagesizes import letter
-        from reportlab.lib import colors
-        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable
         from reportlab.lib.units import inch
-        from reportlab.lib.enums import TA_CENTER, TA_LEFT
+        from reportlab.platypus import SimpleDocTemplate
     except ImportError:
         print("WARNING: reportlab not installed. Skipping PDF export.")
         return None
 
     try:
-        # Group reports by month so repeated runs stay organized.
-        month_folder = datetime.now().strftime("%B-%Y")
+        now = datetime.now()
+        month_folder = now.strftime("%B-%Y")
         os.makedirs(os.path.join("reports", ticker, month_folder), exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d_%H-%M-%S")
+        timestamp = now.strftime("%Y%m%d_%H-%M-%S")
         pdf_filename = os.path.join(
             "reports", ticker, month_folder, f"{ticker}_analysis_{timestamp}.pdf"
         )
-
         doc = SimpleDocTemplate(
             pdf_filename,
             pagesize=letter,
@@ -196,99 +367,12 @@ def export_to_pdf(text: str, ticker: str) -> str:
             topMargin=0.75 * inch,
             bottomMargin=0.75 * inch,
         )
-        styles = getSampleStyleSheet()
-        title_style = ParagraphStyle(
-            name="ReportTitle",
-            parent=styles["Heading1"],
-            fontSize=20,
-            leading=24,
-            textColor=colors.HexColor("#1f4e79"),
-            spaceBefore=0,
-            spaceAfter=8,
-            alignment=TA_CENTER,
+        document = build_report_document(
+            text,
+            ticker,
+            generated_at=now.strftime("Generated %Y-%m-%d %H:%M"),
         )
-        subtitle_style = ParagraphStyle(
-            name="ReportSubtitle",
-            parent=styles["BodyText"],
-            fontSize=9,
-            leading=11,
-            textColor=colors.HexColor("#5f6b7a"),
-            alignment=TA_CENTER,
-            spaceAfter=8,
-        )
-        h2_style = ParagraphStyle(
-            name="SectionHeading",
-            parent=styles["Heading2"],
-            fontSize=13,
-            leading=16,
-            textColor=colors.HexColor("#1f4e79"),
-            spaceBefore=10,
-            spaceAfter=5,
-            alignment=TA_LEFT,
-        )
-        h3_style = ParagraphStyle(
-            name="SubSectionHeading",
-            parent=styles["Heading3"],
-            fontSize=11,
-            leading=14,
-            textColor=colors.HexColor("#2e5f8a"),
-            spaceBefore=8,
-            spaceAfter=4,
-            alignment=TA_LEFT,
-        )
-        body_style = ParagraphStyle(
-            name="Body",
-            parent=styles["BodyText"],
-            fontSize=10,
-            leading=14,
-            textColor=colors.HexColor("#1e2a36"),
-            alignment=TA_LEFT,
-            spaceAfter=4,
-        )
-        bullet_style = ParagraphStyle(
-            name="Bullet",
-            parent=body_style,
-            leftIndent=14,
-            firstLineIndent=-8,
-            spaceAfter=3,
-        )
-
-        def _fmt_inline(value: str) -> str:
-            safe = xml_escape(value)
-            safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe)
-            safe = re.sub(r"`([^`]+)`", r"<font name='Courier'>\1</font>", safe)
-            return safe
-
-        story = []
-        lines = normalize_report_categories(text, ticker).split("\n")
-        generated_at = datetime.now().strftime("Generated %Y-%m-%d %H:%M")
-
-        story.append(Paragraph(_fmt_inline(f"{ticker.upper()} Stock Analysis Report"), title_style))
-        story.append(Paragraph(_fmt_inline(generated_at), subtitle_style))
-        story.append(HRFlowable(width="100%", thickness=0.8, color=colors.HexColor("#d0d7de"), spaceBefore=4, spaceAfter=8))
-
-        for raw_line in lines:
-            line = raw_line.rstrip()
-
-            if not line.strip():
-                story.append(Spacer(1, 0.07 * inch))
-            elif line.startswith("### "):
-                story.append(Paragraph(_fmt_inline(line[4:].strip()), h3_style))
-            elif line.startswith("## "):
-                story.append(Paragraph(_fmt_inline(line[3:].strip()), h2_style))
-                story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#e6ebf0"), spaceBefore=1, spaceAfter=4))
-            elif line.startswith("# "):
-                # Ignore source title because we render a dedicated cover title.
-                continue
-            elif re.match(r"^\s*[-*]\s+", line):
-                bullet_text = re.sub(r"^\s*[-*]\s+", "", line)
-                story.append(Paragraph(_fmt_inline(f"• {bullet_text}"), bullet_style))
-            elif re.match(r"^\s*\d+\.\s+", line):
-                story.append(Paragraph(_fmt_inline(line.strip()), bullet_style))
-            else:
-                story.append(Paragraph(_fmt_inline(line.strip()), body_style))
-
-        doc.build(story)
+        doc.build(render_report_document(document))
         return pdf_filename
     except Exception as exc:
         print(f"WARNING: Could not export to PDF: {exc}")
