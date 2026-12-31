@@ -27,8 +27,10 @@ class CapturingDocTemplate:
 class ReportExportTests(unittest.TestCase):
     @staticmethod
     def remove_export(filename, directories):
-        if os.path.exists(filename):
-            os.remove(filename)
+        filenames = filename if isinstance(filename, tuple) else (filename,)
+        for path in filenames:
+            if os.path.exists(path):
+                os.remove(path)
         for directory in directories:
             try:
                 os.rmdir(directory)
@@ -40,6 +42,8 @@ class ReportExportTests(unittest.TestCase):
         with (
             patch("report_export.datetime", FixedDateTime),
             patch("report_export.os.makedirs"),
+            patch("report_export.os.open", return_value=123),
+            patch("report_export.os.close"),
             patch("reportlab.platypus.SimpleDocTemplate", return_value=document),
         ):
             result = report_export.export_to_pdf(text, "ACME")
@@ -144,6 +148,16 @@ Preserve this evidence.
         self.assertIn("Additional news evidence.", rendered)
         self.assertIn("### Unfamiliar Provider Metrics", rendered)
         self.assertIn("Preserve this evidence.", rendered)
+
+    def test_unknown_level_one_heading_is_preserved_in_analysis(self):
+        source = """# Provider Observations
+Preserve this evidence.
+"""
+        rendered = report_export.normalize_report_categories(source, ticker="ACME")
+        self.assertEqual(
+            rendered,
+            "## Analysis\n### Provider Observations\nPreserve this evidence.",
+        )
 
     def test_category_headings_at_source_h1_level_are_normalized(self):
         source = """# ACME Stock Analysis Report
@@ -257,6 +271,43 @@ News evidence.
         with open(filename, "rb") as pdf_file:
             self.assertTrue(pdf_file.read(5).startswith(b"%PDF-"))
 
+    def test_repeated_exports_in_same_second_use_unique_filenames(self):
+        directory = os.path.join("reports", "SF5COLLISIONTEST", "January-2025")
+        filename = os.path.join(
+            directory, "SF5COLLISIONTEST_analysis_20250102_03-04-05.pdf"
+        )
+        numbered_filename = os.path.join(
+            directory, "SF5COLLISIONTEST_analysis_20250102_03-04-05_1.pdf"
+        )
+        self.assertFalse(os.path.exists(filename), "test PDF already exists")
+        self.assertFalse(os.path.exists(numbered_filename), "test PDF already exists")
+        new_directories = tuple(
+            path
+            for path in (
+                directory,
+                os.path.dirname(directory),
+            )
+            if not os.path.isdir(path)
+        )
+        self.addCleanup(
+            self.remove_export,
+            (filename, numbered_filename),
+            new_directories,
+        )
+
+        with patch("report_export.datetime", FixedDateTime):
+            first = report_export.export_to_pdf(
+                "## Analysis\nFirst report.", "SF5COLLISIONTEST"
+            )
+            second = report_export.export_to_pdf(
+                "## Analysis\nSecond report.", "SF5COLLISIONTEST"
+            )
+
+        self.assertEqual(first, filename)
+        self.assertEqual(second, numbered_filename)
+        self.assertTrue(os.path.isfile(first))
+        self.assertTrue(os.path.isfile(second))
+
     def test_empty_and_malformed_text_are_safe(self):
         malformed = "## <broken & heading\nEvidence with **unclosed and `code"
         for source in (None, "", malformed):
@@ -284,6 +335,8 @@ News evidence.
 
         with (
             patch("report_export.os.makedirs"),
+            patch("report_export.os.open", return_value=123),
+            patch("report_export.os.close"),
             patch("reportlab.platypus.SimpleDocTemplate") as document_factory,
         ):
             document_factory.return_value.build.side_effect = OSError("disk full")
