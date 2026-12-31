@@ -25,6 +25,16 @@ class CapturingDocTemplate:
 
 
 class ReportExportTests(unittest.TestCase):
+    @staticmethod
+    def remove_export(filename, directories):
+        if os.path.exists(filename):
+            os.remove(filename)
+        for directory in directories:
+            try:
+                os.rmdir(directory)
+            except OSError:
+                pass
+
     def render_report(self, text):
         document = CapturingDocTemplate("ignored.pdf")
         with (
@@ -75,33 +85,43 @@ Sentiment interpretation.
 Final takeaway.
 """
         _, paragraphs = self.render_report(source)
-        category_positions = [
-            (paragraphs.index(category), category)
-            for category in ("Stock movement", "News", "Analysis", "Conclusion")
-        ]
-        self.assertEqual(category_positions, sorted(category_positions))
-        analysis_position = paragraphs.index("Analysis")
-        self.assertLess(
-            paragraphs.index("Ticker movement evidence."),
-            paragraphs.index("News"),
+        categories = ("Stock movement", "News", "Analysis", "Conclusion")
+        self.assertEqual(
+            [paragraph for paragraph in paragraphs if paragraph in categories],
+            list(categories),
         )
-        self.assertLess(paragraphs.index("News evidence."), analysis_position)
-        for expected in (
-            "Score evidence.",
-            "Fundamentals overview evidence.",
-            "Fundamental evidence.",
-            "Financial evidence.",
-            "Earnings evidence.",
-            "Insider evidence.",
-            "Market sentiment evidence.",
-            "Sentiment interpretation.",
-        ):
-            self.assertGreater(paragraphs.index(expected), analysis_position)
-        for expected in (
-            "Price interpretation.",
-            "Final takeaway.",
-        ):
-            self.assertIn(expected, paragraphs)
+
+        expected_content = {
+            "Stock movement": (
+                "Ticker movement evidence.",
+                "Closing price evidence.",
+                "Price interpretation.",
+            ),
+            "News": ("News evidence.", "News interpretation."),
+            "Analysis": (
+                "Score evidence.",
+                "Fundamentals overview evidence.",
+                "Fundamental evidence.",
+                "Fundamental interpretation.",
+                "Financial evidence.",
+                "Earnings evidence.",
+                "Insider evidence.",
+                "Market sentiment evidence.",
+                "Sentiment interpretation.",
+            ),
+            "Conclusion": ("Final takeaway.",),
+        }
+        category_positions = [paragraphs.index(category) for category in categories]
+        for index, category in enumerate(categories):
+            start = category_positions[index] + 1
+            end = (
+                category_positions[index + 1]
+                if index + 1 < len(category_positions)
+                else len(paragraphs)
+            )
+            category_content = paragraphs[start:end]
+            for expected in expected_content[category]:
+                self.assertIn(expected, category_content)
         self.assertNotIn("ACME Quick Local Analysis", paragraphs)
 
     def test_unknown_headings_stay_in_analysis_without_becoming_categories(self):
@@ -210,15 +230,66 @@ News evidence.
             ),
         )
 
-    def test_empty_input_and_export_errors_are_non_fatal(self):
-        _, paragraphs = self.render_report(None)
-        self.assertEqual(paragraphs[:2], [
-            "ACME Stock Analysis Report",
-            "Generated 2025-01-02 03:04",
-        ])
+    def test_export_creates_a_pdf_file(self):
+        filename = os.path.join(
+            "reports",
+            "SF4TEST",
+            "January-2025",
+            "SF4TEST_analysis_20250102_03-04-05.pdf",
+        )
+        self.assertFalse(os.path.exists(filename), "test PDF already exists")
+        directories = (
+            os.path.dirname(filename),
+            os.path.dirname(os.path.dirname(filename)),
+        )
+        new_directories = tuple(
+            directory for directory in directories if not os.path.isdir(directory)
+        )
+        self.addCleanup(self.remove_export, filename, new_directories)
+
+        with patch("report_export.datetime", FixedDateTime):
+            result = report_export.export_to_pdf(
+                "## Price Performance\nClosing price evidence.", "SF4TEST"
+            )
+
+        self.assertEqual(result, filename)
+        self.assertTrue(os.path.isfile(filename))
+        with open(filename, "rb") as pdf_file:
+            self.assertTrue(pdf_file.read(5).startswith(b"%PDF-"))
+
+    def test_empty_and_malformed_text_are_safe(self):
+        malformed = "## <broken & heading\nEvidence with **unclosed and `code"
+        for source in (None, "", malformed):
+            with self.subTest(source=source):
+                result, paragraphs = self.render_report(source)
+                self.assertIsNotNone(result)
+                self.assertEqual(
+                    paragraphs[:2],
+                    [
+                        "ACME Stock Analysis Report",
+                        "Generated 2025-01-02 03:04",
+                    ],
+                )
+                if source == malformed:
+                    self.assertIn("<broken & heading", paragraphs)
+                    self.assertIn(
+                        "Evidence with **unclosed and `code", paragraphs
+                    )
+
+    def test_export_errors_are_non_fatal(self):
 
         with patch("report_export.os.makedirs", side_effect=OSError("read-only")):
             result = report_export.export_to_pdf("## Analysis\nEvidence.", "ACME")
+        self.assertIsNone(result)
+
+        with (
+            patch("report_export.os.makedirs"),
+            patch("reportlab.platypus.SimpleDocTemplate") as document_factory,
+        ):
+            document_factory.return_value.build.side_effect = OSError("disk full")
+            result = report_export.export_to_pdf(
+                "## Analysis\nEvidence.", "ACME"
+            )
         self.assertIsNone(result)
 
 
