@@ -11,7 +11,6 @@ import os
 from local_report import perform_local_analysis
 from report_export import export_to_pdf
 from utils import call_tool
-from llm_agent import build_agent
 from skills import get_stock_price_data, get_stock_news_sentiment
 
 
@@ -89,6 +88,8 @@ def main() -> None:
         return
 
     # Default path: Agno agent with OpenAI model and attached tools.
+    from llm_agent import build_agent
+
     agent = build_agent()
     prompt = (
         f"Analyze {ticker}. Use the available tools to get recent price data and relevant news/sentiment, "

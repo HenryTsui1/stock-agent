@@ -5,12 +5,11 @@ The same functions can also be called directly from local workflows.
 """
 
 import os
+from datetime import date, timedelta
 
 import requests
 import yfinance as yf
 from agno.tools import tool
-
-ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY", "demo")
 
 
 @tool("Get recent stock price data for a ticker using yfinance")
@@ -40,39 +39,55 @@ def get_stock_price_data(ticker: str) -> str:
         return f"Error fetching price data for {ticker}: {exc}"
 
 
-@tool("Get recent news and sentiment for a stock using Alpha Vantage")
+@tool("Get recent company news for a stock using Finnhub")
 def get_stock_news_sentiment(ticker: str) -> str:
-    """Fetch stock news and sentiment from the Alpha Vantage NEWS_SENTIMENT endpoint."""
+    """Fetch recent Finnhub company news; Finnhub does not provide sentiment scores here."""
     ticker = ticker.strip().upper()
+    api_key = os.getenv("FINNHUB_API_KEY")
+    if not api_key:
+        return "Error: FINNHUB_API_KEY is not configured."
 
     try:
-        # Request only a small feed sample to keep responses compact.
+        end_date = date.today()
+        start_date = end_date - timedelta(days=7)
         response = requests.get(
-            "https://www.alphavantage.co/query",
+            "https://finnhub.io/api/v1/company-news",
             params={
-                "function": "NEWS_SENTIMENT",
-                "tickers": ticker,
-                "apikey": ALPHA_VANTAGE_API_KEY,
-                "limit": 5,
+                "symbol": ticker,
+                "from": start_date.isoformat(),
+                "to": end_date.isoformat(),
+                "token": api_key,
             },
             timeout=20,
         )
         response.raise_for_status()
         payload = response.json()
 
-        if "feed" not in payload:
-            return f"No news found for {ticker}. Response: {payload}"
+        if isinstance(payload, dict) and payload.get("error"):
+            return f"Finnhub error fetching news for {ticker}: {payload['error']}"
+        if not isinstance(payload, list):
+            return f"Error fetching news for {ticker}: unexpected response from Finnhub."
+        if not payload:
+            return f"No recent news found for {ticker}."
 
-        items = payload["feed"][:5]
-        lines = [f"{ticker} recent news and sentiment:"]
+        lines = [
+            f"{ticker} recent news (Finnhub does not provide sentiment scores):"
+        ]
 
-        for item in items:
-            title = item.get("title", "Untitled")
+        for item in payload[:5]:
+            title = item.get("headline", "Untitled")
             summary = item.get("summary", "No summary")
-            sentiment = item.get("overall_sentiment_label", "unknown")
-            score = item.get("overall_sentiment_score", "n/a")
-            lines.append(f"- {title} | Sentiment: {sentiment} (score: {score})")
+            source = item.get("source", "Unknown source")
+            timestamp = item.get("datetime")
+            published = (
+                date.fromtimestamp(timestamp).isoformat()
+                if isinstance(timestamp, (int, float))
+                else "date unavailable"
+            )
+            lines.append(f"- {title} | {source} | {published}")
             lines.append(f"  {summary}")
+            if item.get("url"):
+                lines.append(f"  {item['url']}")
 
         return "\n".join(lines)
     except Exception as exc:
